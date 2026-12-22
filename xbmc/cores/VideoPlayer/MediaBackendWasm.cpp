@@ -93,6 +93,37 @@ int NalKeyFrame(AVCodecID codec, uint8_t header)
     return 1;
   return type <= 9 ? 0 : -1;
 }
+
+// Broadcasters often send no IDR pictures at all. Decoding can start at an I picture that others
+// refer to as well, so look at the slice type (Rec. ITU-T H.264, 7.3.3).
+bool IsReferenceISlice(const uint8_t* nal, size_t size)
+{
+  if (size < 2 || (nal[0] & 0x1f) != 1 || (nal[0] & 0x60) == 0)
+    return false;
+  size_t bit = 8;
+  const auto readBit = [&]() -> unsigned int
+  {
+    if (bit >= size * 8)
+      return 0;
+    const unsigned int value = (nal[bit / 8] >> (7 - bit % 8)) & 1;
+    ++bit;
+    return value;
+  };
+  const auto readUe = [&]
+  {
+    int zeros = 0;
+    while (zeros < 16 && readBit() == 0)
+      ++zeros;
+    unsigned int value = 1;
+    for (int i = 0; i < zeros; ++i)
+      value = (value << 1) | readBit();
+    return value - 1;
+  };
+  if (readUe() != 0) // first_mb_in_slice
+    return false;
+  const unsigned int sliceType = readUe();
+  return sliceType == 2 || sliceType == 7;
+}
 } // namespace
 
 bool IsKeyFrame(AVCodecID codec, const uint8_t* data, size_t size, int nalLengthSize)
@@ -114,7 +145,8 @@ bool IsKeyFrame(AVCodecID codec, const uint8_t* data, size_t size, int nalLength
             return false;
           const int key = NalKeyFrame(codec, data[pos]);
           if (key >= 0)
-            return key == 1;
+            return key == 1 ||
+                   (codec == AV_CODEC_ID_H264 && IsReferenceISlice(data + pos, size - pos));
           if (length > size - pos)
             return false;
           pos += length;
@@ -127,7 +159,8 @@ bool IsKeyFrame(AVCodecID codec, const uint8_t* data, size_t size, int nalLength
           continue;
         const int key = NalKeyFrame(codec, data[i + 3]);
         if (key >= 0)
-          return key == 1;
+          return key == 1 ||
+                 (codec == AV_CODEC_ID_H264 && IsReferenceISlice(data + i + 3, size - i - 3));
         i += 2;
       }
       return false;

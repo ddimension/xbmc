@@ -1278,6 +1278,11 @@ bool CVideoPlayer::ReadPacket(DemuxPacket*& packet, CDemuxStream*& stream)
       m_SelectionStreams.Update(m_pInputStream, m_pDemuxer.get());
       m_pDemuxer->GetPrograms(m_programs);
       UpdateContent();
+
+      // PVR clients announce their streams after the file was opened, so the codecs are known only now
+      if (m_CurrentVideo.id < 0 && m_CurrentAudio.id < 0)
+        CreatePlayers();
+
       OpenDefaultStreams(false);
 
       // OpenDefaultStreams() returns early while DVD/BD navigation controls stream

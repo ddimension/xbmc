@@ -53,6 +53,7 @@ constexpr const char* AC3_MIME = "audio/mp4; codecs=\"ac-3\"";
 constexpr uint64_t AC3_LAYOUT = AV_CH_LAYOUT_5POINT1;
 constexpr int AC3_RATE = 48000;
 constexpr int AC3_BITRATE = 640000;
+constexpr double MAX_PCM_DRIFT = 0.02;
 
 // TizenEmssState is written by the browser main thread.
 int32_t Read(const int32_t& field)
@@ -110,7 +111,8 @@ uint64_t StreamLayout(const CDVDStreamInfo& hint)
   if (hint.channellayout)
     return hint.channellayout;
   AVChannelLayout layout{};
-  av_channel_layout_default(&layout, hint.channels);
+  // Transport streams tell the channels only after the first packet; the stream opens again then.
+  av_channel_layout_default(&layout, hint.channels > 0 ? hint.channels : 2);
   const uint64_t mask = layout.order == AV_CHANNEL_ORDER_NATIVE ? layout.u.mask : 0;
   av_channel_layout_uninit(&layout);
   return mask;
@@ -346,7 +348,7 @@ IMediaBackendWasm::AudioPath CMediaBackendEmss::GetAudioPath(const CDVDStreamInf
       return AudioPath::NATIVE;
   }
 
-  if (hint.channels < 1 || !avcodec_find_decoder(hint.codec))
+  if (hint.channels < 0 || !avcodec_find_decoder(hint.codec))
     return AudioPath::NONE;
   uint64_t outputLayout = 0;
   int outputRate = 0;
@@ -620,10 +622,14 @@ void CMediaBackendEmss::ConvertAudio(const DVDAudioFrame& frame)
   }
 
   if (m_pcm.empty())
-    m_pcmPts = frame.pts != DVD_NOPTS_VALUE
-                   ? frame.pts / DVD_TIME_BASE -
-                         static_cast<double>(swr_get_delay(m_resample, rate)) / rate
-                   : m_pcmClock;
+  {
+    const double pts = frame.pts != DVD_NOPTS_VALUE
+                           ? frame.pts / DVD_TIME_BASE -
+                                 static_cast<double>(swr_get_delay(m_resample, rate)) / rate
+                           : m_pcmClock;
+    // Containers round timestamps, often to a millisecond. Count samples while they agree.
+    m_pcmPts = m_pcmClock > 0.0 && std::abs(pts - m_pcmClock) < MAX_PCM_DRIFT ? m_pcmClock : pts;
+  }
   ResampleAudio(frame.data, static_cast<int>(frame.nb_frames));
 }
 

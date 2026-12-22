@@ -118,6 +118,14 @@ bool CMediaPipelineWasm::OpenVideoStream(const CDVDStreamInfo& hint)
     return false;
   }
 
+  // A live stream carries its codec configuration in the packets. The demuxer opens the stream again
+  // once it has found it, and opening a source without it first would only flash a black picture.
+  if ((hint.codec == AV_CODEC_ID_H264 || hint.codec == AV_CODEC_ID_HEVC) && !hint.extradata)
+  {
+    CLog::LogF(LOGINFO, "Waiting for the codec configuration of codec {}", hint.codec);
+    return false;
+  }
+
   // Tracks are fixed once the source is open.
   if (m_loaded)
     Unload();
@@ -144,6 +152,17 @@ bool CMediaPipelineWasm::OpenAudioStream(const CDVDStreamInfo& hint)
     if (m_videoHint.codec && !m_loaded)
       Load();
     return false;
+  }
+
+  // Live streams refine details like the bit rate after a while; the track stays the same.
+  if (m_loaded && !m_audioClosed && !m_audioFailed && path == m_audioPath &&
+      hint.uniqueId == m_audioHint.uniqueId && hint.demuxerId == m_audioHint.demuxerId &&
+      hint.codec == m_audioHint.codec && hint.profile == m_audioHint.profile &&
+      hint.channels == m_audioHint.channels && hint.samplerate == m_audioHint.samplerate &&
+      hint.extradata == m_audioHint.extradata)
+  {
+    m_audioHint = hint;
+    return true;
   }
 
   if (m_loaded)
