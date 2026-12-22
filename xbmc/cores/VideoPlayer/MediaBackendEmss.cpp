@@ -48,6 +48,11 @@ constexpr double MIN_PCM_DURATION = 0.02;
 // Samsung limits each audio track to 768 KiB. Reserve space for packet submission.
 constexpr size_t AUDIO_BUFFER_BYTES = 768 * 1024;
 constexpr size_t MAX_PCM_PACKET_BYTES = AUDIO_BUFFER_BYTES / 4;
+// The TV takes PCM with two channels only, so more channels are encoded.
+constexpr const char* AC3_MIME = "audio/mp4; codecs=\"ac-3\"";
+constexpr uint64_t AC3_LAYOUT = AV_CH_LAYOUT_5POINT1;
+constexpr int AC3_RATE = 48000;
+constexpr int AC3_BITRATE = 640000;
 
 // TizenEmssState is written by the browser main thread.
 int32_t Read(const int32_t& field)
@@ -194,8 +199,21 @@ bool TryTrack(const std::function<int(int handle)>& addTrack)
   return added;
 }
 
+bool NeedsAc3(const CDVDStreamInfo& hint)
+{
+  return hint.channels > 2 && avcodec_find_encoder(AV_CODEC_ID_AC3) &&
+         tizen_emss_validate_audio(AC3_MIME, "SampleFormatAc3", ChannelLayout(AC3_LAYOUT),
+                                   AC3_RATE) > 0;
+}
+
 bool FindPcmConfig(const CDVDStreamInfo& hint, uint64_t& outputLayout, int& outputRate)
 {
+  if (NeedsAc3(hint))
+  {
+    outputLayout = AC3_LAYOUT;
+    outputRate = AC3_RATE;
+    return true;
+  }
   const uint64_t inputLayout = StreamLayout(hint);
   const int inputRate = hint.samplerate > 0 ? hint.samplerate : 48000;
   for (const uint64_t mask : {inputLayout, uint64_t{AV_CH_LAYOUT_STEREO}})
@@ -380,7 +398,17 @@ std::string CMediaBackendEmss::Open(const CDVDStreamInfo& video,
   if (audio)
   {
     const int samplerate = audio->samplerate > 0 ? audio->samplerate : 48000;
-    if (audioPath == AudioPath::CONVERTED)
+    if (audioPath == AudioPath::CONVERTED && NeedsAc3(*audio) && OpenEncoder())
+    {
+      m_pcmFrameSize = m_encoder->ch_layout.nb_channels * sizeof(float);
+      m_pcmPacketSize = m_encoder->frame_size * m_pcmFrameSize;
+      m_audioMime = AC3_MIME;
+      m_audioTrack = tizen_emss_add_audio_track(m_handle, AC3_MIME, nullptr, 0, "SampleFormatAc3",
+                                                ChannelLayout(AC3_LAYOUT), AC3_RATE);
+      CLog::LogF(LOGINFO, "Encoding {} channels to AC3 5.1, {} kbit/s", audio->channels,
+                 AC3_BITRATE / 1000);
+    }
+    else if (audioPath == AudioPath::CONVERTED)
     {
       AVChannelLayout layout{};
       av_channel_layout_from_mask(&layout, m_pcmLayout);
@@ -451,6 +479,7 @@ void CMediaBackendEmss::Close()
   m_audioTrack = -1;
   m_bitstream.reset();
   swr_free(&m_resample);
+  CloseEncoder();
   m_resampleFailed = false;
   m_pcm.clear();
   m_pcmOffset = 0;
@@ -575,8 +604,9 @@ void CMediaBackendEmss::ConvertAudio(const DVDAudioFrame& frame)
     AVChannelLayout output{};
     av_channel_layout_from_mask(&input, mask);
     av_channel_layout_from_mask(&output, m_pcmLayout);
-    const int result = swr_alloc_set_opts2(&m_resample, &output, AV_SAMPLE_FMT_S16, m_pcmRate,
-                                           &input, format, rate, 0, nullptr);
+    const int result = swr_alloc_set_opts2(
+        &m_resample, &output, m_encoder ? AV_SAMPLE_FMT_FLT : AV_SAMPLE_FMT_S16, m_pcmRate, &input,
+        format, rate, 0, nullptr);
     av_channel_layout_uninit(&input);
     av_channel_layout_uninit(&output);
     if (result < 0 || swr_init(m_resample) < 0)
@@ -627,6 +657,18 @@ bool CMediaBackendEmss::PeekConvertedAudio(Packet& out)
   const size_t remaining = m_pcm.size() - m_pcmOffset;
   if (remaining == 0 || (remaining < m_pcmPacketSize && !m_pcmFinished))
     return false;
+  if (m_encoder)
+  {
+    if (!m_encoded->size && !EncodeAudio())
+      return false;
+    out.data = m_encoded->data;
+    out.size = static_cast<size_t>(m_encoded->size);
+    out.pts = m_pcmPts;
+    out.dts = m_pcmPts;
+    out.duration = static_cast<double>(m_encoder->frame_size) / m_pcmRate;
+    out.keyFrame = true;
+    return true;
+  }
   out.data = m_pcm.data() + m_pcmOffset;
   out.size = std::min(remaining, m_pcmPacketSize);
   out.pts = m_pcmPts;
@@ -636,8 +678,72 @@ bool CMediaBackendEmss::PeekConvertedAudio(Packet& out)
   return true;
 }
 
+bool CMediaBackendEmss::OpenEncoder()
+{
+  CloseEncoder();
+  const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_AC3);
+  m_encoder = codec ? avcodec_alloc_context3(codec) : nullptr;
+  m_encoderFrame = av_frame_alloc();
+  m_encoded = av_packet_alloc();
+  if (m_encoder && m_encoderFrame && m_encoded)
+  {
+    m_encoder->bit_rate = AC3_BITRATE;
+    m_encoder->sample_rate = AC3_RATE;
+    m_encoder->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    av_channel_layout_from_mask(&m_encoder->ch_layout, AC3_LAYOUT);
+    if (avcodec_open2(m_encoder, codec, nullptr) >= 0)
+    {
+      m_encoderFrame->nb_samples = m_encoder->frame_size;
+      m_encoderFrame->format = m_encoder->sample_fmt;
+      m_encoderFrame->sample_rate = m_encoder->sample_rate;
+      av_channel_layout_copy(&m_encoderFrame->ch_layout, &m_encoder->ch_layout);
+      if (av_frame_get_buffer(m_encoderFrame, 0) >= 0)
+        return true;
+    }
+  }
+  CLog::LogF(LOGERROR, "Could not open the AC3 encoder");
+  CloseEncoder();
+  // PCM with two channels is what is left.
+  m_pcmLayout = AV_CH_LAYOUT_STEREO;
+  return false;
+}
+
+void CMediaBackendEmss::CloseEncoder()
+{
+  avcodec_free_context(&m_encoder);
+  av_frame_free(&m_encoderFrame);
+  av_packet_free(&m_encoded);
+}
+
+bool CMediaBackendEmss::EncodeAudio()
+{
+  if (av_frame_make_writable(m_encoderFrame) < 0)
+    return false;
+  const int channels = m_encoder->ch_layout.nb_channels;
+  // The last frame of a stream is filled up with silence.
+  const size_t frames =
+      std::min(m_pcm.size() - m_pcmOffset, m_pcmPacketSize) / m_pcmFrameSize;
+  const float* in = reinterpret_cast<const float*>(m_pcm.data() + m_pcmOffset);
+  for (int channel = 0; channel < channels; ++channel)
+  {
+    float* out = reinterpret_cast<float*>(m_encoderFrame->extended_data[channel]);
+    for (size_t i = 0; i < frames; ++i)
+      out[i] = in[i * channels + channel];
+    std::fill(out + frames, out + m_encoder->frame_size, 0.0f);
+  }
+  av_packet_unref(m_encoded);
+  if (avcodec_send_frame(m_encoder, m_encoderFrame) >= 0 &&
+      avcodec_receive_packet(m_encoder, m_encoded) >= 0)
+    return true;
+  CLog::LogF(LOGERROR, "Could not encode audio");
+  PopConvertedAudio();
+  return false;
+}
+
 void CMediaBackendEmss::PopConvertedAudio()
 {
+  if (m_encoded)
+    av_packet_unref(m_encoded);
   const size_t size = std::min(m_pcm.size() - m_pcmOffset, m_pcmPacketSize);
   m_pcmPts += static_cast<double>(size / m_pcmFrameSize) / m_pcmRate;
   m_pcmOffset += size;
@@ -653,6 +759,8 @@ void CMediaBackendEmss::Flush()
   if (m_bitstream)
     m_bitstream->ResetStartDecode();
   swr_free(&m_resample);
+  if (m_encoded)
+    av_packet_unref(m_encoded);
   m_pcm.clear();
   m_pcmOffset = 0;
   m_pcmPts = 0.0;

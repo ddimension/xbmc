@@ -72,6 +72,11 @@ public:
 
 private:
   void ResampleAudio(const uint8_t* const* data, int frames);
+  //! Opens the encoder for multichannel audio the TV cannot decode. \return false without one.
+  bool OpenEncoder();
+  void CloseEncoder();
+  //! Encodes the next AC3 frame of the decoded audio into m_encoded.
+  bool EncodeAudio();
   void SetupBitstreamConverter(const CDVDStreamInfo& hint);
   AppendResult Append(int track, int32_t sessionId, const Packet& packet);
 
@@ -101,4 +106,9 @@ private:
   double m_pcmPts{0.0};
   double m_pcmClock{0.0};
   bool m_pcmFinished{false};
+
+  //! Set while decoded audio goes to the TV as AC3 instead of PCM.
+  AVCodecContext* m_encoder{nullptr};
+  AVFrame* m_encoderFrame{nullptr};
+  AVPacket* m_encoded{nullptr};
 };
