@@ -16,7 +16,50 @@
 #include "platform/darwin/ios-common/DarwinEmbedUtils.h"
 #endif
 
+#if defined(HAS_STATIC_ADDONS)
+#include "platform/wasm/StaticAddons.h"
+
+#include <cstring>
+#endif
+
 #include <dlfcn.h>
+
+#if defined(HAS_STATIC_ADDONS)
+namespace
+{
+const StaticAddon* FindStaticAddon(const std::string& path)
+{
+  const std::string name = URIUtils::GetFileName(path);
+  for (const StaticAddon* addon = KODI_STATIC_ADDONS; addon->library; ++addon)
+  {
+    if (name == addon->library)
+      return addon;
+  }
+  return nullptr;
+}
+
+bool IsStaticAddon(const void* handle)
+{
+  for (const StaticAddon* addon = KODI_STATIC_ADDONS; addon->library; ++addon)
+  {
+    if (handle == addon)
+      return true;
+  }
+  return false;
+}
+
+void* StaticAddonSymbol(const StaticAddon& addon, const char* symbol)
+{
+  if (!std::strcmp(symbol, "ADDON_Create"))
+    return reinterpret_cast<void*>(addon.create);
+  if (!std::strcmp(symbol, "ADDON_GetTypeVersion"))
+    return reinterpret_cast<void*>(addon.getTypeVersion);
+  if (!std::strcmp(symbol, "ADDON_GetTypeMinVersion"))
+    return reinterpret_cast<void*>(addon.getTypeMinVersion);
+  return nullptr;
+}
+} // namespace
+#endif
 
 SoLoader::SoLoader(const std::string &so, bool bGlobal) : LibraryLoader(so)
 {
@@ -60,6 +103,10 @@ bool SoLoader::Load()
 
 void SoLoader::Unload()
 {
+#if defined(HAS_STATIC_ADDONS)
+  if (IsStaticAddon(m_soHandle))
+    m_soHandle = nullptr;
+#endif
   if (m_soHandle)
   {
     if (dlclose(m_soHandle) != 0)
@@ -77,6 +124,14 @@ int SoLoader::ResolveExport(const char* symbol, void** f, bool logging)
       CLog::Log(LOGWARNING, "Unable to resolve: {} {}, reason: so not loaded", GetName(), symbol);
     return 0;
   }
+
+#if defined(HAS_STATIC_ADDONS)
+  if (IsStaticAddon(m_soHandle))
+  {
+    *f = StaticAddonSymbol(*static_cast<const StaticAddon*>(m_soHandle), symbol);
+    return *f ? 1 : 0;
+  }
+#endif
 
   void* s = dlsym(m_soHandle, symbol);
   if (!s)
@@ -108,6 +163,13 @@ bool SoLoader::HasSymbols()
 bool SoLoader::PerformLoad(const std::string& libPath)
 {
   CLog::Log(LOGDEBUG, "Loading: {}", libPath);
+#if defined(HAS_STATIC_ADDONS)
+  if (const StaticAddon* addon = FindStaticAddon(libPath))
+  {
+    m_soHandle = const_cast<StaticAddon*>(addon);
+    return true;
+  }
+#endif
   const int flags = RTLD_LAZY;
   m_soHandle = dlopen(libPath.c_str(), flags);
   if (m_soHandle == nullptr)

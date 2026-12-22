@@ -62,6 +62,13 @@ foreach(_lib pysqlite gnutls hogweed nettle gmp)
   add_link_options(${DEPENDS_PATH}/lib/lib${_lib}.a)
 endforeach()
 
+# Binary add-ons cannot be loaded at run time, but they can be linked in, see tools/wasm/addons.
+set(WASM_STATIC_ADDONS "" CACHE STRING "Archives with binary add-ons to link into Kodi")
+if(WASM_STATIC_ADDONS)
+  list(APPEND ARCH_DEFINES -DHAS_STATIC_ADDONS)
+  add_link_options(${WASM_STATIC_ADDONS})
+endif()
+
 set(ENABLE_UPNP OFF CACHE BOOL "UPnP not available in browser" FORCE)
 set(ENABLE_TESTING OFF CACHE BOOL "Tests do not run in browser" FORCE)
 set(ADDONS_CONFIGURE_AT_STARTUP OFF CACHE BOOL "Binary addons not dynamically loaded in WASM" FORCE)
