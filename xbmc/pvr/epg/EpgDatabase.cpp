@@ -1263,6 +1263,15 @@ bool CPVREpgDatabase::DeleteEpgTags(int iEpgId, const CDateTime& maxEndTime)
   return DeleteValues("epgtags", filter);
 }
 
+bool CPVREpgDatabase::DeleteEpgTags(const CDateTime& maxEndTime)
+{
+  Filter filter;
+
+  std::unique_lock lock(m_critSection);
+  filter.AppendWhere(PrepareSQL("iEndTime < %lld", ToStoredTime(maxEndTime)));
+  return DeleteValues("epgtags", filter);
+}
+
 bool CPVREpgDatabase::DeleteEpgTags(int iEpgId)
 {
   Filter filter;

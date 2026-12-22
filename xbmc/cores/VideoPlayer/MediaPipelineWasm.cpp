@@ -123,6 +123,11 @@ bool CMediaPipelineWasm::OpenVideoStream(const CDVDStreamInfo& hint)
   if ((hint.codec == AV_CODEC_ID_H264 || hint.codec == AV_CODEC_ID_HEVC) && !hint.extradata)
   {
     CLog::LogF(LOGINFO, "Waiting for the codec configuration of codec {}", hint.codec);
+    // The audio stream opens next and must not start the source with the video of the last stream.
+    if (m_loaded)
+      Unload();
+    m_videoHint = CDVDStreamInfo();
+    m_videoClosed = true;
     return false;
   }
 

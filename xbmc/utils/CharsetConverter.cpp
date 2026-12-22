@@ -49,7 +49,7 @@
   #define UTF32_CHARSET "UTF-32" ENDIAN_SUFFIX
   #define UTF8_SOURCE "UTF-8"
   #define WCHAR_CHARSET UTF32_CHARSET
-#elif defined(TARGET_ANDROID)
+#elif defined(TARGET_ANDROID) || defined(__native_client__) // iconv's WCHAR_T is ASCII only there
   #define WCHAR_IS_UCS_4 1
   #define UTF16_CHARSET "UTF-16" ENDIAN_SUFFIX
   #define UTF32_CHARSET "UTF-32" ENDIAN_SUFFIX

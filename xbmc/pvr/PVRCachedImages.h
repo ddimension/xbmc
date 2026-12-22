@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,15 @@ public:
   static int Cleanup(const std::vector<PVRImagePattern>& urlPatterns,
                      const std::vector<std::string>& urlsToCheck,
                      bool clearTextureForPath = false);
+
+  /*!
+   * @brief Get the owners that have images in the texture db, with one query for all of them.
+   * @param ownerPrefix The text that the owners to look for start with.
+   * @param owners The owners found.
+   * @return True on success, false if the texture db could not be read.
+   */
+  static bool GetOwnersWithCachedImages(const std::string& ownerPrefix,
+                                        std::set<std::string, std::less<>>& owners);
 };
 
 } // namespace PVR

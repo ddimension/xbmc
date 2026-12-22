@@ -285,6 +285,13 @@ public:
   bool DeleteEpgTags(int iEpgId, const CDateTime& maxEndTime);
 
   /*!
+   * @brief Erase the EPG tags of all EPGs with an end time less than the given time.
+   * @param maxEndTime The maximum allowed end time.
+   * @return True if the entries were removed successfully, false otherwise.
+   */
+  bool DeleteEpgTags(const CDateTime& maxEndTime);
+
+  /*!
    * @brief Erase all EPG tags with the given epg ID.
    * @param iEpgId The ID of the EPG.
    * @return True if the entries were removed successfully, false otherwise.

@@ -71,8 +71,9 @@ public:
   /*!
    * @brief Remove all entries which were finished before the given time.
    * @param time Delete entries with an end time before this time.
+   * @param updateDatabase False if the caller removes the entries of all EPGs from the database itself.
    */
-  void Cleanup(const CDateTime& time);
+  void Cleanup(const CDateTime& time, bool updateDatabase = true);
 
   /*!
    * @brief Check whether this container is empty.

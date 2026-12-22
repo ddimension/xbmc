@@ -10,6 +10,7 @@
 
 #include "ServiceBroker.h"
 #include "addons/kodi-dev-kit/include/kodi/c-api/addon-instance/pvr/pvr_channels.h" // PVR_CHANNEL_INVALID_UID
+#include "pvr/PVRCachedImages.h"
 #include "pvr/PVRManager.h"
 #include "pvr/epg/Epg.h"
 #include "pvr/epg/EpgChannelData.h"
@@ -19,6 +20,7 @@
 #include "pvr/epg/EpgInfoTag.h"
 #include "pvr/guilib/PVRGUIProgressHandler.h"
 #include "pvr/settings/PVRSettings.h"
+#include "utils/StringUtils.h"
 #include "resources/LocalizeStrings.h"
 #include "resources/ResourcesComponent.h"
 #include "settings/AdvancedSettings.h"
@@ -29,6 +31,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <set>
 #include <mutex>
 #include <numeric>
 #include <ranges>
@@ -662,6 +665,17 @@ std::shared_ptr<CPVREpg> CPVREpgContainer::CreateChannelEpg(
   return epg;
 }
 
+void CPVREpgContainer::RemoveOldEntriesFromDatabase(const CDateTime& cleanupTime) const
+{
+  const std::shared_ptr<CPVREpgDatabase> database = GetEpgDatabase();
+  if (!database)
+    return;
+
+  database->Lock();
+  database->DeleteEpgTags(cleanupTime);
+  database->Unlock();
+}
+
 bool CPVREpgContainer::RemoveOldEntries()
 {
   const CDateTime cleanupTime(CDateTime::GetUTCDateTime() -
@@ -671,9 +685,12 @@ bool CPVREpgContainer::RemoveOldEntries()
   const auto epgs = m_epgIdToEpgMap;
   m_critSection.unlock();
 
+  // One query for all EPGs: a query per EPG takes minutes with thousands of channels on slow storage.
+  RemoveOldEntriesFromDatabase(cleanupTime);
+
   for (const auto& [_, epg] : epgs)
   {
-    epg->Cleanup(cleanupTime);
+    epg->Cleanup(cleanupTime, false);
   }
 
   std::unique_lock lock(m_critSection);
@@ -812,6 +829,10 @@ bool CPVREpgContainer::UpdateEPG(bool bOnlyPending /* = false */)
     progressHandler = std::make_unique<CPVRGUIProgressHandler>(
         CServiceBroker::GetResourcesComponent().GetLocalizeStrings().Get(
             19004)); // Loading programme guide
+
+  // CPVREpg::Update only drops obsolete tags from memory.
+  RemoveOldEntriesFromDatabase(CDateTime::GetUTCDateTime() -
+                               CDateTimeSpan(GetPastDaysToDisplay(), 0, 0, 0));
 
   size_t counter = 0;
   for (const auto& [_, epg] : epgsToUpdate)
@@ -1038,12 +1059,25 @@ int CPVREpgContainer::CleanupCachedImages()
   const std::map<int, std::shared_ptr<CPVREpg>> epgIdToEpgMap = m_epgIdToEpgMap;
   m_critSection.unlock();
 
+  // Only EPGs with images in the texture db have something to clean up. One query finds them; asking
+  // for every EPG takes minutes with thousands of channels.
+  std::set<std::string, std::less<>> owners;
+  const size_t ownerIdPos = CPVREpgInfoTag::IMAGE_OWNER_PATTERN.find("{}");
+  const bool ownersKnown =
+      ownerIdPos != std::string::npos &&
+      CPVRCachedImages::GetOwnersWithCachedImages(
+          CPVREpgInfoTag::IMAGE_OWNER_PATTERN.substr(0, ownerIdPos), owners);
+
   int cleanedImages = 0;
   for (const auto& [_, epg] : epgIdToEpgMap)
   {
-    // With thousands of channels this takes minutes, and PVR manager can't stop until it returns
+    // PVR manager can't stop until this returns
     if (!CServiceBroker::GetPVRManager().IsStarted())
       break;
+
+    if (ownersKnown &&
+        !owners.contains(StringUtils::Format(CPVREpgInfoTag::IMAGE_OWNER_PATTERN, epg->EpgID())))
+      continue;
 
     cleanedImages += epg->CleanupCachedImages(database);
   }

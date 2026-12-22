@@ -943,6 +943,8 @@ bool SqliteDataset::query(const std::string& query)
 
   close();
 
+  CLog::LogFC(LOGDEBUG, LOGDATABASE, "query: {}", query);
+
   sqlite3_stmt* stmt = nullptr;
   if (db->setErr(sqlite3_prepare_v2(handle(), query.c_str(), -1, &stmt, nullptr), query.c_str()) !=
       SQLITE_OK)

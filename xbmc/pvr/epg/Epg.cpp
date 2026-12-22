@@ -73,16 +73,16 @@ void CPVREpg::Clear()
   m_tags.Clear();
 }
 
-void CPVREpg::Cleanup(int iPastDays)
+void CPVREpg::Cleanup(int iPastDays, bool updateDatabase)
 {
   const CDateTime cleanupTime = CDateTime::GetUTCDateTime() - CDateTimeSpan(iPastDays, 0, 0, 0);
-  Cleanup(cleanupTime);
+  Cleanup(cleanupTime, updateDatabase);
 }
 
-void CPVREpg::Cleanup(const CDateTime& time)
+void CPVREpg::Cleanup(const CDateTime& time, bool updateDatabase /* = true */)
 {
   std::unique_lock lock(m_critSection);
-  m_tags.Cleanup(time);
+  m_tags.Cleanup(time, updateDatabase);
 }
 
 std::shared_ptr<CPVREpgInfoTag> CPVREpg::GetTagNow() const
@@ -307,8 +307,8 @@ bool CPVREpg::Update(time_t start,
     }
   }
 
-  // remove obsolete tags
-  Cleanup(iPastDays);
+  // remove obsolete tags; CPVREpgContainer::UpdateEPG removed them from the database for all EPGs
+  Cleanup(iPastDays, false);
 
   bool bGrabSuccess = true;
 

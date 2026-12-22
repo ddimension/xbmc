@@ -22,6 +22,46 @@
 
 using namespace PVR;
 
+bool CPVRCachedImages::GetOwnersWithCachedImages(const std::string& ownerPrefix,
+                                                 std::set<std::string, std::less<>>& owners)
+{
+  CTextureDatabase db;
+  if (!db.Open())
+  {
+    CLog::LogFC(LOGERROR, LOGPVR, "Failed to open texture database");
+    return false;
+  }
+
+  std::string escapedPrefix;
+  for (const char c : ownerPrefix)
+  {
+    if (c == '%' || c == '^' || c == '_')
+      escapedPrefix += '^';
+
+    escapedPrefix += c;
+  }
+
+  CDatabase::Filter filter;
+  filter.AppendWhere(StringUtils::Format("url LIKE 'image://{}%' ESCAPE '^'", escapedPrefix));
+
+  CVariant items;
+  if (!db.GetTextures(items, filter))
+  {
+    CLog::LogFC(LOGERROR, LOGPVR, "Failed to get items from texture database");
+    return false;
+  }
+
+  static constexpr std::string_view protocol = "image://";
+  for (unsigned int i = 0; i < items.size(); ++i)
+  {
+    const std::string url = items[i]["url"].asString();
+    const size_t end = url.find('@');
+    if (url.starts_with(protocol) && end != std::string::npos)
+      owners.emplace(url.substr(protocol.size(), end - protocol.size()));
+  }
+  return true;
+}
+
 int CPVRCachedImages::Cleanup(const std::vector<PVRImagePattern>& urlPatterns,
                               const std::vector<std::string>& urlsToCheck,
                               bool clearTextureForPath /* = false */)

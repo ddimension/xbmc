@@ -298,7 +298,7 @@ bool CPVREpgTagsContainer::DeleteEntry(const std::shared_ptr<CPVREpgInfoTag>& ta
   return true;
 }
 
-void CPVREpgTagsContainer::Cleanup(const CDateTime& time)
+void CPVREpgTagsContainer::Cleanup(const CDateTime& time, bool updateDatabase /* = true */)
 {
   if (std::erase_if(m_changedTags,
                     [this, &time](const auto& entry)
@@ -317,7 +317,7 @@ void CPVREpgTagsContainer::Cleanup(const CDateTime& time)
     m_tagsCache->Reset();
   }
 
-  if (m_database)
+  if (m_database && updateDatabase)
     m_database->DeleteEpgTags(m_iEpgID, time);
 }
 

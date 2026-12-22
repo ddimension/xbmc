@@ -771,8 +771,10 @@ struct CNFSFile::ReadAhead
   static void Done(int result, struct nfs_context*, void* data, void* privateData)
   {
     Block* block = static_cast<Block*>(privateData);
+#ifndef LIBNFS_API_V2
     if (result > 0)
       std::memcpy(block->data.data(), data, std::min<size_t>(result, block->wanted));
+#endif
     block->result = result;
     block->done = true;
   }
@@ -844,8 +846,13 @@ ssize_t CNFSFile::ReadPipelined(void* buffer, size_t size)
       block->offset = ahead.next;
       block->wanted = static_cast<size_t>(std::min(READ_AHEAD_BLOCK, fileSize - ahead.next));
       block->data.resize(block->wanted);
+#ifdef LIBNFS_API_V2
+      if (nfs_pread_async(m_pNfsContext, m_pFileHandle, block->data.data(), block->wanted,
+                          block->offset, &ReadAhead::Done, block.get()) != 0)
+#else
       if (nfs_pread_async(m_pNfsContext, m_pFileHandle, block->offset, block->wanted,
                           &ReadAhead::Done, block.get()) != 0)
+#endif
         break;
       ahead.next += block->wanted;
       ahead.blocks.push_back(std::move(block));
@@ -869,8 +876,9 @@ ssize_t CNFSFile::ReadPipelined(void* buffer, size_t size)
     if (block.used == block.wanted)
       ahead.blocks.pop_front();
   }
+  // The plain read tells the end of the file: one that is still written to has grown since Open().
   if (copied == 0)
-    return position >= fileSize ? 0 : -1;
+    return -1;
 
   ahead.position = position + copied;
   if (nfs_lseek(m_pNfsContext, m_pFileHandle, static_cast<int64_t>(position + copied), SEEK_SET,
@@ -1094,7 +1102,7 @@ bool CNFSFile::OpenForWrite(const CURL& url, bool bOverWrite)
   }
 
   // nfs_open2 handles both creation and open atomically;
-  const int flags = bOverWrite ? O_CREAT | O_RDWR | O_EXCL : O_RDWR;
+  const int flags = bOverWrite ? O_CREAT | O_RDWR | O_TRUNC : O_RDWR;
   const int mode = bOverWrite ? S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH : 0;
   ret = nfs_open2(m_pNfsContext, filename.c_str(), flags, mode, &m_pFileHandle);
 

@@ -287,6 +287,12 @@ private:
   bool RemoveOldEntries();
 
   /*!
+   * @brief Remove the entries of all EPGs that ended before the given time from the database.
+   * @param cleanupTime Delete entries with an end time before this time in UTC.
+   */
+  void RemoveOldEntriesFromDatabase(const CDateTime& cleanupTime) const;
+
+  /*!
    * @brief Load and update the EPG data.
    * @param bOnlyPending Only check and update EPG tables with pending manual updates
    * @return True if the update has not been interrupted, false otherwise.
