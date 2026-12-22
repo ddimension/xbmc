@@ -66,6 +66,7 @@
 #include "network/DNSNameCache.h"
 #include "network/NetworkFileItemClassify.h"
 #include "playlists/PlayListFileItemClassify.h"
+#include "video/Bookmark.h"
 #include "video/VideoFileItemClassify.h"
 #ifdef HAS_FILESYSTEM_NFS
 #include "filesystem/NFSFile.h"
@@ -134,6 +135,7 @@
 #include "settings/lib/Setting.h"
 #include "speech/ISpeechRecognition.h"
 #include "storage/MediaManager.h"
+#include "utils/SaveFileStateJob.h"
 #include "utils/AlarmClock.h"
 #include "utils/CPUInfo.h"
 #include "utils/CharsetConverter.h"
@@ -2445,8 +2447,51 @@ void CApplication::Process()
 }
 
 // We get called every 500ms
+#if defined(TARGET_WASM)
+namespace
+{
+// A TV ends the app without notice when the viewer switches to another one or turns the TV off,
+// so save the resume point once a minute instead of only when playback stops.
+void SaveResumePointWhilePlaying(CApplicationPlayer& player, const CFileItem& playing)
+{
+  using namespace std::chrono_literals;
+  static auto lastSave = std::chrono::steady_clock::now();
+  const auto now = std::chrono::steady_clock::now();
+  if (!player.IsPlayingVideo() || player.IsPausedPlayback())
+    return;
+  if (now - lastSave < 60s)
+    return;
+  lastSave = now;
+
+  CBookmark bookmark;
+  bookmark.timeInSeconds = static_cast<double>(player.GetTime()) / 1000.0;
+  bookmark.totalTimeInSeconds = static_cast<double>(player.GetTotalTime()) / 1000.0;
+  bookmark.player = player.GetName();
+  bookmark.playerState = player.GetPlayerState();
+  const auto settings = CServiceBroker::GetSettingsComponent()->GetAdvancedSettings();
+  if (playing.IsLiveTV() || playing.IsStack() || bookmark.totalTimeInSeconds <= 0.0 ||
+      bookmark.timeInSeconds < settings->m_videoIgnoreSecondsAtStart ||
+      bookmark.timeInSeconds >
+          bookmark.totalTimeInSeconds * (1.0 - static_cast<double>(settings->m_videoIgnorePercentAtEnd) / 100.0) ||
+      !CServiceBroker::GetSettingsComponent()
+           ->GetProfileManager()
+           ->GetCurrentProfile()
+           .canWriteDatabases())
+    return;
+
+  CServiceBroker::GetJobManager()->Submit(
+      [item = CFileItem(playing), bookmark]() mutable
+      { CSaveFileState::DoWork(item, bookmark, false); });
+}
+} // namespace
+#endif
+
 void CApplication::ProcessSlow()
 {
+#if defined(TARGET_WASM)
+  SaveResumePointWhilePlaying(*GetComponent<CApplicationPlayer>(), CurrentFileItem());
+#endif
+
   // process skin resources (skin timers)
   GetComponent<CApplicationSkinHandling>()->ProcessSkin();
 

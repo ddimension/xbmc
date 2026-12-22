@@ -35,6 +35,10 @@
 
 #include <algorithm>
 
+#if defined(TARGET_WASM)
+extern "C" PyObject* PyInit__sqlite3(void);
+#endif
+
 XBPython::XBPython()
 {
   CServiceBroker::GetAnnouncementManager()->AddAnnouncer(this);
@@ -68,6 +72,11 @@ XBPython::XBPython()
 
 #ifdef HAS_WEB_INTERFACE
   CHTTPPythonWsgiInvoker::GlobalInitializeModules();
+#endif
+
+#if defined(TARGET_WASM)
+  // Python's own build leaves this module out for Emscripten; there are no loadable modules.
+  PyImport_AppendInittab("_sqlite3", PyInit__sqlite3);
 #endif
 
   Py_Initialize();

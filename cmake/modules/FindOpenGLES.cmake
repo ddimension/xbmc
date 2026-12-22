@@ -42,7 +42,7 @@ if(NOT TARGET ${APP_NAME_LC}::${CMAKE_FIND_PACKAGE_NAME})
       add_library(${APP_NAME_LC}::${CMAKE_FIND_PACKAGE_NAME} INTERFACE IMPORTED)
       set_target_properties(${APP_NAME_LC}::${CMAKE_FIND_PACKAGE_NAME} PROPERTIES
                                               INTERFACE_LINK_LIBRARIES "${OPENGLES_gl_LIBRARY}"
-                                              INTERFACE_COMPILE_DEFINITIONS HAS_GLES=3)
+                                              INTERFACE_COMPILE_DEFINITIONS HAS_GLES=2)
     else()
       if(${OPENGLES_gl_LIBRARY} MATCHES ".+\.so$")
         add_library(${APP_NAME_LC}::${CMAKE_FIND_PACKAGE_NAME} SHARED IMPORTED)

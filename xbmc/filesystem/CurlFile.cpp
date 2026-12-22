@@ -741,6 +741,11 @@ void CCurlFile::SetCommonOptions(CReadState* state, bool failOnError /* = true *
   // set CA bundle file
   std::string caCert = CSpecialProtocol::TranslatePath(
       CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_caTrustFile);
+#if defined(TARGET_WASM)
+  // there is no system certificate store
+  if (caCert.empty())
+    caCert = CSpecialProtocol::TranslatePath("special://xbmc/system/certs/cacert.pem");
+#endif
   if (!caCert.empty() && XFILE::CFile::Exists(caCert))
     g_curlInterface.easy_setopt(h, CURLOPT_CAINFO, caCert.c_str());
 

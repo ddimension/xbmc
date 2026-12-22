@@ -33,6 +33,16 @@
 
 using namespace std::chrono_literals;
 
+namespace
+{
+#if defined(TARGET_WASM)
+// Building the window for the next video can keep the slow main thread of a TV busy for longer.
+constexpr auto RENDER_WAIT = 5000ms;
+#else
+constexpr auto RENDER_WAIT = 1000ms;
+#endif
+} // namespace
+
 void CRenderManager::CClockSync::Reset()
 {
   m_error = 0;
@@ -156,7 +166,7 @@ bool CRenderManager::Configure(const VideoPicture& picture, float fps, unsigned 
     m_presentevent.notifyAll();
   }
 
-  if (!m_stateEvent.Wait(1000ms))
+  if (!m_stateEvent.Wait(RENDER_WAIT))
   {
     CLog::Log(LOGWARNING, "CRenderManager::Configure - timeout waiting for configure");
     std::unique_lock lock(m_statelock);
@@ -370,7 +380,7 @@ void CRenderManager::PreInit()
   {
     m_initEvent.Reset();
     CServiceBroker::GetAppMessenger()->PostMsg(TMSG_RENDERER_PREINIT);
-    if (!m_initEvent.Wait(2000ms))
+    if (!m_initEvent.Wait(2 * RENDER_WAIT))
     {
       CLog::Log(LOGERROR, "{} - timed out waiting for renderer to preinit", __FUNCTION__);
     }
@@ -399,7 +409,7 @@ void CRenderManager::UnInit()
   {
     m_initEvent.Reset();
     CServiceBroker::GetAppMessenger()->PostMsg(TMSG_RENDERER_UNINIT);
-    if (!m_initEvent.Wait(2000ms))
+    if (!m_initEvent.Wait(2 * RENDER_WAIT))
     {
       CLog::Log(LOGERROR, "{} - timed out waiting for renderer to uninit", __FUNCTION__);
     }

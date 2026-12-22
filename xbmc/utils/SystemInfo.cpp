@@ -706,6 +706,9 @@ std::string CSysInfo::GetOsName(bool emptyIfUnknown /* = false*/)
       osName = getValueFromOs_release("ID");
 #endif // defined(TARGET_LINUX)
 
+#if defined(TARGET_WASM)
+    osName = "Tizen (Samsung TV)";
+#endif
     if (osName.empty())
       osName = "Unknown OS";
   }

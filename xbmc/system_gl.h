@@ -36,7 +36,7 @@
 #else
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
-#if HAS_GLES == 3
+#if HAS_GLES == 3 || defined(TARGET_WASM) // TV: GLES 2 device, only the constants of GLES 3 are used
 #include <GLES3/gl3.h>
 #endif
 #endif

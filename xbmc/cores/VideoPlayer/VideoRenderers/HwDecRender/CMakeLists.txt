@@ -70,6 +70,11 @@ if("gbm" IN_LIST CORE_PLATFORM_NAME_LC OR "wayland" IN_LIST CORE_PLATFORM_NAME_L
   endif()
 endif()
 
+if(CORE_SYSTEM_NAME STREQUAL wasm)
+  list(APPEND SOURCES RendererWasmMedia.cpp)
+  list(APPEND HEADERS RendererWasmMedia.h)
+endif()
+
 if("webos" IN_LIST CORE_PLATFORM_NAME_LC)
   list(APPEND SOURCES RendererStarfish.cpp)
   list(APPEND HEADERS RendererStarfish.h)

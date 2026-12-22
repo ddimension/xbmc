@@ -8,7 +8,6 @@
 
 #include "CPUInfoWasm.h"
 
-#include <emscripten.h>
 
 std::shared_ptr<CCPUInfo> CCPUInfo::GetCPUInfo()
 {
@@ -17,13 +16,8 @@ std::shared_ptr<CCPUInfo> CCPUInfo::GetCPUInfo()
 
 CCPUInfoWasm::CCPUInfoWasm()
 {
-  m_cpuCount = EM_ASM_INT({
-    if (typeof navigator !== "undefined" && Number.isFinite(navigator.hardwareConcurrency) &&
-        navigator.hardwareConcurrency > 0)
-      return Math.floor(navigator.hardwareConcurrency);
-
-    return 1;
-  });
+  // The host has no query for this; Tizen TVs of this generation have four cores.
+  m_cpuCount = 4;
 
   m_cpuModel = "WebAssembly";
 

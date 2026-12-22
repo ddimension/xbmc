@@ -30,7 +30,8 @@ if(TARGET ${APP_NAME_LC}::OpenGl)
                       YUV2RGBShaderGL.h)
 endif()
 
-if(TARGET ${APP_NAME_LC}::OpenGLES AND ("android" IN_LIST CORE_PLATFORM_NAME_LC OR
+if(TARGET ${APP_NAME_LC}::OpenGLES AND (CORE_SYSTEM_NAME STREQUAL wasm OR
+                                          "android" IN_LIST CORE_PLATFORM_NAME_LC OR
                             "ios" IN_LIST CORE_PLATFORM_NAME_LC OR
                             "tvos" IN_LIST CORE_PLATFORM_NAME_LC OR
                             "gbm" IN_LIST CORE_PLATFORM_NAME_LC OR

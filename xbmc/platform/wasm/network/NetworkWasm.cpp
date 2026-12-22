@@ -10,15 +10,10 @@
 
 #include <cstring>
 
-#include <emscripten.h>
-
 bool CNetworkInterfaceWasm::IsConnected() const
 {
-  return EM_ASM_INT({
-    return (typeof navigator !== "undefined" && typeof navigator.onLine === "boolean")
-             ? (navigator.onLine ? 1 : 0)
-             : 1;
-  }) != 0;
+  // The TV has no API for this; assume a network and let requests fail otherwise.
+  return true;
 }
 
 void CNetworkInterfaceWasm::GetMacAddressRaw(char rawMac[6]) const
