@@ -386,6 +386,10 @@ void CPVREpgContainer::Process()
       XbmcThreads::EndTime<> processTimeslice(
           1000ms); // max 1 sec per cycle, regardless of how many events are in the queue
 
+      // Changes for channels which are not loaded yet. They go back to the queue after the loop;
+      // doing it right away would process them over and over again until the time is up.
+      std::vector<CEpgTagStateChange> deferredChanges;
+
       while (!InterruptUpdate())
       {
         CEpgTagStateChange change;
@@ -412,7 +416,7 @@ void CPVREpgContainer::Process()
           if (!epg)
           {
             // try later; channel might not have been loaded yet
-            QueueEpgTagChange(key, change);
+            deferredChanges.emplace_back(std::move(change));
             continue;
           }
         }
@@ -421,6 +425,22 @@ void CPVREpgContainer::Process()
 
         // deliver the updated tag to the respective epg
         change.Deliver(epg);
+      }
+
+      if (!deferredChanges.empty())
+      {
+        std::unique_lock lock(m_epgTagChangesLock);
+        for (const auto& change : deferredChanges)
+        {
+          const std::shared_ptr<CPVREpgInfoTag> tag = change.GetTag();
+          const EpgTagChangeKey key{tag->ClientID(), tag->UniqueChannelID(),
+                                    tag->UniqueBroadcastID()};
+          const auto it = m_epgTagChangesIndex.find(key);
+          if (it != m_epgTagChangesIndex.end())
+            it->second->Supersede(change); // announced again in the meantime, the newer one wins
+          else
+            QueueEpgTagChange(key, change);
+        }
       }
     }
 

@@ -30,10 +30,12 @@
 #include "utils/StringUtils.h"
 #include "utils/log.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -1036,19 +1038,28 @@ bool CPVRDatabase::PersistChannels(const CPVRChannelGroup& group)
 
   if (bReturn)
   {
-    std::string strQuery;
-    std::string strValue;
+    // One query for all channels; a query per channel takes minutes on slow devices.
+    std::map<std::pair<int, int>, int> channelIds;
+    if (ResultQuery("SELECT idChannel, iClientId, iUniqueId FROM channels"))
+    {
+      while (!m_pDS->eof())
+      {
+        channelIds.try_emplace({m_pDS->fv("iClientId").get_asInt(),
+                                m_pDS->fv("iUniqueId").get_asInt()},
+                               m_pDS->fv("idChannel").get_asInt());
+        m_pDS->next();
+      }
+      m_pDS->close();
+    }
+
     for (const auto& [_, groupMember] : group.m_members)
     {
       channel = groupMember->Channel();
-      strQuery =
-          PrepareSQL("iUniqueId = %i AND iClientId = %i", channel->UniqueID(), channel->ClientID());
-      strValue = GetSingleValue("channels", "idChannel", strQuery);
-      if (!strValue.empty() && StringUtils::IsInteger(strValue))
+      const auto it = channelIds.find({channel->ClientID(), channel->UniqueID()});
+      if (it != channelIds.cend())
       {
-        const int iChannelID = std::atoi(strValue.c_str());
-        channel->SetChannelID(iChannelID);
-        groupMember->m_iChannelDatabaseID = iChannelID;
+        channel->SetChannelID(it->second);
+        groupMember->m_iChannelDatabaseID = it->second;
       }
     }
   }
@@ -1069,6 +1080,26 @@ bool CPVRDatabase::PersistGroupMembers(const CPVRChannelGroup& group)
 
   if (group.HasChannels())
   {
+    // The rows the database already has: channel id, number, subnumber, order, client number,
+    // client subnumber.
+    using Row = std::tuple<int, unsigned int, unsigned int, int, unsigned int, unsigned int>;
+    std::set<Row> rows;
+    if (std::ranges::any_of(group.m_sortedMembers,
+                            [](const auto& member) { return member->NeedsSave(); }) &&
+        ResultQuery(PrepareSQL("SELECT * FROM map_channelgroups_channels WHERE idGroup = %i",
+                               group.GroupID())))
+    {
+      while (!m_pDS->eof())
+      {
+        rows.emplace(m_pDS->fv("idChannel").get_asInt(), m_pDS->fv("iChannelNumber").get_asUInt(),
+                     m_pDS->fv("iSubChannelNumber").get_asUInt(), m_pDS->fv("iOrder").get_asInt(),
+                     m_pDS->fv("iClientChannelNumber").get_asUInt(),
+                     m_pDS->fv("iClientSubChannelNumber").get_asUInt());
+        m_pDS->next();
+      }
+      m_pDS->close();
+    }
+
     for (const auto& groupMember : group.m_sortedMembers)
     {
       if (groupMember->NeedsSave())
@@ -1079,19 +1110,12 @@ bool CPVRDatabase::PersistGroupMembers(const CPVRChannelGroup& group)
           continue;
         }
 
-        const std::string strWhereClause =
-            PrepareSQL("idChannel = %i AND idGroup = %i AND iChannelNumber = %u AND "
-                       "iSubChannelNumber = %u AND "
-                       "iOrder = %i AND iClientChannelNumber = %u AND iClientSubChannelNumber = %u",
-                       groupMember->ChannelDatabaseID(), group.GroupID(),
-                       groupMember->ChannelNumber().GetChannelNumber(),
-                       groupMember->ChannelNumber().GetSubChannelNumber(), groupMember->Order(),
-                       groupMember->ClientChannelNumber().GetChannelNumber(),
-                       groupMember->ClientChannelNumber().GetSubChannelNumber());
-
-        const std::string strValue =
-            GetSingleValue("map_channelgroups_channels", "idChannel", strWhereClause);
-        if (strValue.empty())
+        if (!rows.contains(Row{groupMember->ChannelDatabaseID(),
+                               groupMember->ChannelNumber().GetChannelNumber(),
+                               groupMember->ChannelNumber().GetSubChannelNumber(),
+                               groupMember->Order(),
+                               groupMember->ClientChannelNumber().GetChannelNumber(),
+                               groupMember->ClientChannelNumber().GetSubChannelNumber()}))
         {
           const std::string strQuery =
               PrepareSQL("REPLACE INTO map_channelgroups_channels ("
