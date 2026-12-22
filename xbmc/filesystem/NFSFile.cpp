@@ -21,8 +21,16 @@
 #include "utils/URIUtils.h"
 #include "utils/log.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <deque>
 #include <inttypes.h>
+#include <memory>
 #include <mutex>
+#include <vector>
+
+#include <poll.h>
 
 #include <nfsc/libnfs-raw-mount.h>
 #include <nfsc/libnfs.h>
@@ -55,6 +63,12 @@ namespace
 constexpr auto CONTEXT_TIMEOUT = 60s; // 2/3 parts of lease_time
 constexpr auto KEEP_ALIVE_TIMEOUT = 45s; // half of lease_time
 constexpr auto IDLE_TIMEOUT = 30s; // close fast unused contexts when no active connections
+
+// Requests in flight while a file is read in order.
+constexpr size_t READ_AHEAD_REQUESTS = 6;
+constexpr uint64_t READ_AHEAD_BLOCK = 512 * 1024;
+constexpr size_t READ_AHEAD_MIN_READ = 128 * 1024;
+constexpr auto READ_AHEAD_TIMEOUT = 20s;
 
 constexpr int NFS4ERR_EXPIRED = -11; // client session expired due idle time greater than lease_time
 
@@ -742,6 +756,129 @@ int CNFSFile::Stat(const CURL& url, struct __stat64* buffer)
   return ret;
 }
 
+struct CNFSFile::ReadAhead
+{
+  struct Block
+  {
+    uint64_t offset{0};
+    size_t wanted{0};
+    size_t used{0};
+    std::vector<char> data;
+    int result{0};
+    bool done{false};
+  };
+
+  static void Done(int result, struct nfs_context*, void* data, void* privateData)
+  {
+    Block* block = static_cast<Block*>(privateData);
+    if (result > 0)
+      std::memcpy(block->data.data(), data, std::min<size_t>(result, block->wanted));
+    block->result = result;
+    block->done = true;
+  }
+
+  static bool Wait(struct nfs_context* context, const Block& block)
+  {
+    const auto end = std::chrono::steady_clock::now() + READ_AHEAD_TIMEOUT;
+    while (!block.done)
+    {
+      struct pollfd fd = {};
+      fd.fd = nfs_get_fd(context);
+      fd.events = static_cast<short>(nfs_which_events(context));
+      if (poll(&fd, 1, 100) < 0 || nfs_service(context, fd.revents) < 0 ||
+          std::chrono::steady_clock::now() > end)
+        return block.done;
+    }
+    return true;
+  }
+
+  std::deque<std::unique_ptr<Block>> blocks;
+  uint64_t position{0}; //!< where the next read has to start to be in order
+  uint64_t next{0}; //!< start of the next request
+  int inOrder{0};
+};
+
+void CNFSFile::StopReadAhead()
+{
+  if (!m_readAhead)
+    return;
+  for (auto& block : m_readAhead->blocks)
+  {
+    // A request that never ends still writes to its block when the context goes away.
+    if (!ReadAhead::Wait(m_pNfsContext, *block))
+      block.release();
+  }
+  m_readAhead->blocks.clear();
+}
+
+ssize_t CNFSFile::ReadPipelined(void* buffer, size_t size)
+{
+  uint64_t position = 0;
+  if (size < READ_AHEAD_MIN_READ || m_fileSize <= 0 ||
+      nfs_lseek(m_pNfsContext, m_pFileHandle, 0, SEEK_CUR, &position) < 0)
+    return -1;
+
+  if (!m_readAhead)
+    m_readAhead = std::make_unique<ReadAhead>();
+  ReadAhead& ahead = *m_readAhead;
+  if (ahead.position != position)
+  {
+    StopReadAhead();
+    ahead.inOrder = 0;
+  }
+  ahead.position = position + size;
+  // The first reads after opening and seeking are often followed by another seek.
+  if (++ahead.inOrder < 3)
+    return -1;
+  if (ahead.blocks.empty())
+    ahead.next = position;
+
+  const uint64_t fileSize = static_cast<uint64_t>(m_fileSize);
+  char* out = static_cast<char*>(buffer);
+  size_t copied = 0;
+  while (copied < size)
+  {
+    while (ahead.blocks.size() < READ_AHEAD_REQUESTS && ahead.next < fileSize)
+    {
+      auto block = std::make_unique<ReadAhead::Block>();
+      block->offset = ahead.next;
+      block->wanted = static_cast<size_t>(std::min(READ_AHEAD_BLOCK, fileSize - ahead.next));
+      block->data.resize(block->wanted);
+      if (nfs_pread_async(m_pNfsContext, m_pFileHandle, block->offset, block->wanted,
+                          &ReadAhead::Done, block.get()) != 0)
+        break;
+      ahead.next += block->wanted;
+      ahead.blocks.push_back(std::move(block));
+    }
+    if (ahead.blocks.empty())
+      break;
+
+    ReadAhead::Block& block = *ahead.blocks.front();
+    if (!ReadAhead::Wait(m_pNfsContext, block) ||
+        block.result != static_cast<int>(block.wanted))
+    {
+      // The plain read goes on from here and reports errors.
+      StopReadAhead();
+      ahead.inOrder = 0;
+      break;
+    }
+    const size_t count = std::min(size - copied, block.wanted - block.used);
+    std::memcpy(out + copied, block.data.data() + block.used, count);
+    copied += count;
+    block.used += count;
+    if (block.used == block.wanted)
+      ahead.blocks.pop_front();
+  }
+  if (copied == 0)
+    return position >= fileSize ? 0 : -1;
+
+  ahead.position = position + copied;
+  if (nfs_lseek(m_pNfsContext, m_pFileHandle, static_cast<int64_t>(position + copied), SEEK_SET,
+                &position) < 0)
+    return -1;
+  return static_cast<ssize_t>(copied);
+}
+
 ssize_t CNFSFile::Read(void *lpBuf, size_t uiBufSize)
 {
   if (uiBufSize > SSIZE_MAX)
@@ -752,10 +889,12 @@ ssize_t CNFSFile::Read(void *lpBuf, size_t uiBufSize)
 
   if (m_pFileHandle == NULL || m_pNfsContext == NULL )
     return -1;
+  numberOfBytesRead = ReadPipelined(lpBuf, uiBufSize);
+  if (numberOfBytesRead < 0)
 #ifdef LIBNFS_API_V2
-  numberOfBytesRead = nfs_read(m_pNfsContext, m_pFileHandle, lpBuf, uiBufSize);
+    numberOfBytesRead = nfs_read(m_pNfsContext, m_pFileHandle, lpBuf, uiBufSize);
 #else
-  numberOfBytesRead = nfs_read(m_pNfsContext, m_pFileHandle, uiBufSize, (char *)lpBuf);
+    numberOfBytesRead = nfs_read(m_pNfsContext, m_pFileHandle, uiBufSize, (char *)lpBuf);
 #endif
 
   lock.unlock(); //no need to keep the connection lock after that
@@ -818,6 +957,8 @@ void CNFSFile::Close()
     // remove it from keep alive list before closing
     // so keep alive code doesn't process it anymore
     gNfsConnection.removeFromKeepAliveList(m_pFileHandle);
+    StopReadAhead();
+    m_readAhead.reset();
     ret = nfs_close(m_pNfsContext, m_pFileHandle);
 
 	  if (ret < 0)

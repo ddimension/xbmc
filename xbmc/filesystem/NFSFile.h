@@ -143,6 +143,15 @@ namespace XFILE
     struct nfsfh *m_pFileHandle;
     struct nfs_context *m_pNfsContext;//current nfs context
     std::string m_exportPath;
+
+  private:
+    struct ReadAhead;
+    //! Reads a file that is read in order with several requests in flight, so that the network
+    //! never waits for the next one. \return -1 when the plain read has to do it.
+    ssize_t ReadPipelined(void* buffer, size_t size);
+    //! Waits for the requests in flight and drops their data.
+    void StopReadAhead();
+    std::unique_ptr<ReadAhead> m_readAhead;
   };
 }
 
